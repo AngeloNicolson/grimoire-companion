@@ -55,7 +55,10 @@ class Sync(private val context: Context) {
             ZipInputStream(conn.inputStream.buffered()).use { zip ->
                 var entry = zip.nextEntry
                 while (entry != null) {
-                    if (!entry.isDirectory && entry.name.endsWith(".txt")) {
+                    // Decks, plus other devices' progress exports for merging
+                    val wanted = entry.name.endsWith(".txt") ||
+                        (entry.name.contains("/.progress/") && entry.name.endsWith(".json"))
+                    if (!entry.isDirectory && wanted) {
                         // Strip the "<owner>-<repo>-<sha>/" zipball prefix
                         val rel = entry.name.substringAfter('/')
                         if (rel.isNotEmpty() && !rel.contains("..")) {
@@ -74,6 +77,45 @@ class Sync(private val context: Context) {
             staging.renameTo(deckRoot)
             lastSync = java.time.LocalDateTime.now().withNano(0).toString().replace('T', ' ')
             count
+        }
+    }
+
+    // Publish this phone's progress export as .progress/phone.json via the
+    // GitHub Contents API. Requires the PAT to have Contents read+write.
+    suspend fun uploadProgress(payload: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (token.isBlank()) throw RuntimeException("no token configured")
+            val base = "https://api.github.com/repos/$owner/$repo/contents/.progress/phone.json"
+
+            // Existing file's sha is required by the API to update in place
+            var sha: String? = null
+            val get = URL("$base?ref=$branch").openConnection() as HttpURLConnection
+            get.connectTimeout = 15000
+            get.setRequestProperty("Authorization", "Bearer $token")
+            get.setRequestProperty("Accept", "application/vnd.github+json")
+            if (get.responseCode == 200) {
+                val body = get.inputStream.bufferedReader().readText()
+                sha = org.json.JSONObject(body).optString("sha").ifBlank { null }
+            }
+
+            val put = URL(base).openConnection() as HttpURLConnection
+            put.requestMethod = "PUT"
+            put.connectTimeout = 15000
+            put.doOutput = true
+            put.setRequestProperty("Authorization", "Bearer $token")
+            put.setRequestProperty("Accept", "application/vnd.github+json")
+            val body = org.json.JSONObject()
+                .put("message", "progress: phone")
+                .put("branch", branch)
+                .put(
+                    "content",
+                    java.util.Base64.getEncoder().encodeToString(payload.toByteArray())
+                )
+            if (sha != null) body.put("sha", sha)
+            put.outputStream.use { it.write(body.toString().toByteArray()) }
+            if (put.responseCode !in 200..299) {
+                throw RuntimeException("HTTP ${put.responseCode}: ${put.responseMessage}")
+            }
         }
     }
 }

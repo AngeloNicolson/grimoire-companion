@@ -13,6 +13,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.launch
 
 sealed class Screen {
     data object Home : Screen()
@@ -26,11 +27,18 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         val sync = Sync(this)
-        val progress = Progress(this)
+        val progress = Progress(filesDir)
+        progress.mergeShared(sync.deckRoot)
 
         setContent {
             var screen by remember { mutableStateOf<Screen>(Screen.Home) }
             var decks by remember { mutableStateOf(DeckParser.loadAll(sync.deckRoot)) }
+            val scope = rememberCoroutineScope()
+
+            fun pushProgress() {
+                progress.save()
+                scope.launch { sync.uploadProgress(progress.exportShared()) }
+            }
 
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -54,19 +62,25 @@ class MainActivity : ComponentActivity() {
                             BackHandler { screen = Screen.Home }
                             SettingsScreen(
                                 sync = sync,
-                                onSynced = { decks = DeckParser.loadAll(sync.deckRoot) },
+                                onSynced = {
+                                    progress.mergeShared(sync.deckRoot)
+                                    decks = DeckParser.loadAll(sync.deckRoot)
+                                },
                                 onBack = { screen = Screen.Home },
                             )
                         }
                         is Screen.Drill -> {
                             BackHandler {
-                                progress.save()
+                                pushProgress()
                                 screen = Screen.Home
                             }
                             DrillScreen(
                                 deck = s.deck,
                                 progress = progress,
-                                onExit = { screen = Screen.Home },
+                                onExit = {
+                                    pushProgress()
+                                    screen = Screen.Home
+                                },
                             )
                         }
                     }
